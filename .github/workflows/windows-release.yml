@@ -68,18 +68,12 @@ jobs:
           & $nsis "/DAPPVERSION=$version" "/DOUTFILE=dist\FanClutch-$tag-Setup.exe" "installer\FanClutch.nsi"
           if ($LASTEXITCODE -ne 0) { throw "makensis failed with code $LASTEXITCODE" }
 
-      - name: Package source archives and checksums
+      - name: Generate checksums
         shell: pwsh
         run: |
           $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v0.0.0-dev" }
-          $prefix = "FanClutch-$tag/"
-          git archive --format=zip --output="dist/FanClutch-$tag-source.zip" --prefix="$prefix" HEAD
-          git archive --format=tar.gz --output="dist/FanClutch-$tag-source.tar.gz" --prefix="$prefix" HEAD
-
           $files = @(
-            "FanClutch-$tag-Setup.exe",
-            "FanClutch-$tag-source.zip",
-            "FanClutch-$tag-source.tar.gz"
+            "FanClutch-$tag-Setup.exe"
           )
           $lines = foreach ($f in $files) {
             $hash = (Get-FileHash "dist/$f" -Algorithm SHA256).Hash.ToLower()
