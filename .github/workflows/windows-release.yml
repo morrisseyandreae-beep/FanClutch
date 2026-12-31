@@ -1,0 +1,108 @@
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build hardware bridge
+        shell: pwsh
+        run: |
+          dotnet publish tools/FanClutch.Bridge/FanClutch.Bridge.csproj -c Release -o bridge-out
+          Copy-Item bridge-out/FanClutch.Bridge.exe assets/bridge/FanClutch.Bridge.exe -Force
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Windows release
+        run: flutter build windows --release --no-pub
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress --no-color
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+            "${env:ProgramFiles}\NSIS\makensis.exe"
+          )
+          $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $found) { throw "makensis.exe not found after choco install" }
+          Write-Host "NSIS: $found"
+
+      - name: Build NSIS installer
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v0.0.0-dev" }
+          $version = $tag -replace '^v', ''
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+            "${env:ProgramFiles}\NSIS\makensis.exe"
+          )
+          $nsis = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $nsis) { $nsis = (Get-Command makensis -ErrorAction Stop).Source }
+          & $nsis "/DAPPVERSION=$version" "/DOUTFILE=dist\FanClutch-$tag-Setup.exe" "installer\FanClutch.nsi"
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed with code $LASTEXITCODE" }
+
+      - name: Package source archives and checksums
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v0.0.0-dev" }
+          $prefix = "FanClutch-$tag/"
+          git archive --format=zip --output="dist/FanClutch-$tag-source.zip" --prefix="$prefix" HEAD
+          git archive --format=tar.gz --output="dist/FanClutch-$tag-source.tar.gz" --prefix="$prefix" HEAD
+
+          $files = @(
+            "FanClutch-$tag-Setup.exe",
+            "FanClutch-$tag-source.zip",
+            "FanClutch-$tag-source.tar.gz"
+          )
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash "dist/$f" -Algorithm SHA256).Hash.ToLower()
+            "$hash  $f"
+          }
+          $lines | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          Get-ChildItem dist | Format-Table Name, Length
+          Get-Content dist/SHA256SUMS.txt
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FanClutch-windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $notes = "FanClutch $tag Windows x64 安装包（NSIS）。"
+          $assets = Get-ChildItem dist -File | ForEach-Object { $_.FullName }
+          gh release create $tag @assets --title "FanClutch $tag" --notes $notes --verify-tag
